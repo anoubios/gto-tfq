@@ -1,0 +1,123 @@
+plugins {
+    id 'eclipse'
+    id 'idea'
+    id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+    id 'org.spongepowered.mixin' version '0.7.+'
+}
+
+// -PtestBuild=<number> makes a test build that records what it sees in GTO's book (config/gto-tfq/diagnostics).
+// Every test build needs a new number: GTO caches the resources of mods by the name of their jar, so a jar
+// that replaces one of the same name would show the old interface texts.
+var testBuild = project.findProperty('testBuild')
+version = testBuild ? "${mod_version}-test${testBuild}" : mod_version
+group = mod_group_id
+
+base {
+    archivesName = "gto-tfq-${minecraft_version}-forge"
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+
+minecraft {
+    mappings channel: mapping_channel, version: mapping_version
+    copyIdeResources = true
+
+    // GTOCore only runs in a real pack, so a development client covers the FTB Quests part only.
+    runs {
+        client {
+            workingDirectory project.file('run')
+            property 'forge.logging.markers', 'REGISTRIES'
+            property 'forge.logging.console.level', 'debug'
+            mods {
+                gtotfq {
+                    source sourceSets.main
+                }
+            }
+        }
+    }
+}
+
+mixin {
+    add sourceSets.main, "gtotfq.refmap.json"
+    config "gtotfq.mixins.json"
+}
+
+repositories {
+    mavenCentral()
+    maven { url 'https://www.cursemaven.com' }
+    maven { url 'https://api.modrinth.com/maven' }
+}
+
+dependencies {
+    minecraft "net.minecraftforge:forge:${forge_version}"
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+
+    implementation fg.deobf("curse.maven:ftb-quests-289412:7878302")
+    implementation fg.deobf("curse.maven:ftb-library-404465:8226927")
+    implementation fg.deobf("maven.modrinth:architectury-api:9.2.14+forge")
+    runtimeOnly fg.deobf("curse.maven:ftb-teams-404468:5267190")
+
+    // MP3 decoder for Read aloud. Forge needs non-mod libraries on its Minecraft library path in development.
+    minecraftLibrary 'javazoom:jlayer:1.0.1'
+    jarJar(group: 'javazoom', name: 'jlayer', version: '[1.0.1,2.0)') {
+        jarJar.pin(it, '1.0.1')
+    }
+
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+var testBuildMarker = tasks.register('testBuildMarker') {
+    var marker = layout.buildDirectory.file('generated/gtotfq-test-build')
+    outputs.file(marker)
+    doLast { marker.get().asFile.text = 'This build records what it sees in the quest book of GregTech Odyssey.\n' }
+}
+
+tasks.named('processResources', ProcessResources).configure {
+    var replaceProperties = [
+            minecraft_version: minecraft_version,
+            mod_id           : mod_id,
+            mod_name         : mod_name,
+            mod_license      : mod_license,
+            mod_version      : project.version.toString(),
+    ]
+    inputs.properties replaceProperties
+
+    filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+        expand replaceProperties
+    }
+    from('LICENSE') { into 'META-INF' }
+    if (testBuild) from(testBuildMarker) { into 'META-INF' }
+}
+
+// The jar without a suffix is the one to install; "slim" lacks the bundled MP3 decoder.
+tasks.named('jar', Jar).configure {
+    archiveClassifier = 'slim'
+    manifest {
+        attributes([
+                'Specification-Title'   : mod_id,
+                'Specification-Version' : '1',
+                'Implementation-Title'  : mod_name,
+                'Implementation-Version': project.version,
+                'MixinConfigs'          : 'gtotfq.mixins.json'
+        ])
+    }
+    finalizedBy 'reobfJar'
+}
+
+tasks.named('jarJar').configure {
+    archiveClassifier = ''
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+    systemProperty 'file.encoding', 'UTF-8'
+    // Minecraft's logger writes to the working folder.
+    workingDir layout.buildDirectory.dir('test-run')
+    doFirst { workingDir.mkdirs() }
+}
